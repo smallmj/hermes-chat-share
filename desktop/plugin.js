@@ -14,7 +14,7 @@ import { useEffect, useState } from 'react'
 const PLUGIN_ID = 'hermes-chat-share'
 // Keep in sync with plugin.yaml. Rendered as a tiny badge in the page header
 // so "did my update actually load?" is always answerable at a glance.
-const PLUGIN_VERSION = '1.2.0'
+const PLUGIN_VERSION = '1.2.1'
 const ROUTE = '/chat-share'
 
 // ==== CORE START ==== (dependency-free export core; mirrored by the test harness)
@@ -1022,10 +1022,19 @@ const activeAtom = atom(null) // turn id highlighted by search/gutter jump
 const askAtom = atom(null) // { blobs: Blob[], reason: string } — copy failed/impossible, ask the user
 const optAtom = atom({ width: 880, scale: 1, tools: true, ts: true, full: true, theme: 'auto', meta: true })
 const PrefsKey = 'hermes-chat-share:prefs'
+// Opt-in diagnostics (toolbar toggle). Off by default; when on, every
+// session.history attempt logs the route, the id and the outcome — exactly the
+// evidence issue #21 could not capture. Never logs message bodies.
+const DebugKey = 'hermes-chat-share:debug'
+const debugAtom = atom(false)
 
 // Preference persistence. Silent no-op when localStorage is unavailable
 // (policy-cleared storage must never break the export features).
 function loadPrefs () {
+  try {
+    debugOn = localStorage.getItem(DebugKey) === '1'
+    debugAtom.set(debugOn)
+  } catch (e) { debugOn = false }
   try {
     const raw = localStorage.getItem(PrefsKey)
     if (!raw) return
@@ -1041,6 +1050,12 @@ function loadPrefs () {
     if (![0.85, 1, 1.2].includes(next.scale)) next.scale = 1
     optAtom.set(next)
   } catch (e) { /* corrupt or blocked storage — keep defaults */ }
+}
+
+function setDebug (on) {
+  debugOn = Boolean(on)
+  debugAtom.set(debugOn)
+  try { localStorage.setItem(DebugKey, debugOn ? '1' : '0') } catch (e) { /* storage blocked — session-only */ }
 }
 
 function savePrefs () {
@@ -1106,19 +1121,178 @@ function onSessionInfoEvent (event) {
   } catch (e) { /* event tap must never throw into the host dispatch */ }
 }
 
-async function fetchTurnsFor (sid) {
-  if (!sid) return
-  const st = stateAtom.get()
-  if (st.loading && st.sid === sid) return
-  stateAtom.set({ ...st, loading: true, error: '' })
+// -- session targeting ---------------------------------------------------------
+// Progress + side-effect guards for the share view. `reqSeq` is bumped by every
+// new fetch; a superseded request (user reopened the pane, switched chats, hit
+// Retry) sees a stale seq and must not paint or reset the view.
+let reqSeq = 0
+let disposed = false
+let historyRpc = null // test seam: swap the transport in the stub harness
+
+// Read a host.state atom without ever throwing: older desktops do not export
+// every atom, and a missing one must degrade to "unknown", not to a crash.
+function hostAtom (name) {
   try {
-    let res = null, lastErr = null
+    const a = host && host.state && host.state[name]
+    return (a && typeof a.get === 'function') ? a.get() : null
+  } catch (e) { return null }
+}
+
+// Route the focused chat may be served by. host.request dials the LIVE
+// gateway (the active profile's socket), so a chat opened from another
+// connection/profile — a remote Mac, a second bot — would be read from the
+// wrong backend and answer `session not found` no matter which id we pass.
+// `focusedSessionOwner` names that chat's (connectionId, profile); the RPC
+// needs the full credential-free descriptor, which `host.profileRoutes()`
+// returns. Cached per owner identity, rebuilt when the owner changes.
+let routeKey = ''
+let routeValue = null
+let routeProbe = null
+
+function focusedOwner () {
+  const o = hostAtom('focusedSessionOwner')
+  if (!o || typeof o !== 'object') return null
+  const connectionId = String(o.connectionId || '').trim()
+  const profile = String(o.profile || '').trim()
+  return (connectionId && profile) ? { connectionId, profile } : null
+}
+
+// Resolve the descriptor for the CURRENTLY focused owner, or null when the
+// chat is served by the live gateway (the plain host.request path).
+async function focusedRoute () {
+  const owner = focusedOwner()
+  if (!owner) return null
+  if (typeof host.profileRoutes !== 'function') return null
+  const key = owner.connectionId + '::' + owner.profile
+  if (key !== routeKey) { routeKey = key; routeValue = null; routeProbe = null }
+  if (routeValue) return routeValue
+  if (!routeProbe) {
+    routeProbe = host.profileRoutes()
+      .then(routes => {
+        // Identity is the (connectionId, profile) pair; a duplicate name in
+        // another registry source must not be mistaken for this one.
+        const hit = (routes || []).find(r => r &&
+          String(r.connectionId || '').trim() === owner.connectionId &&
+          String(r.profile || '').trim() === owner.profile)
+        routeValue = hit || null
+        return routeValue
+      })
+      .catch(() => { routeProbe = null; return null })
+  }
+  return routeProbe
+}
+
+let debugOn = false
+
+// One-line diagnostic for a session.history attempt. Silent unless the user
+// turned diagnostics on; the id is enough to reproduce, and a chat title or
+// message body is never logged.
+function traceRoute (routeTag, id, outcome) {
+  if (!debugOn) return
+  try { console.info('[chat-share] history route=' + routeTag + ' id=' + id + ' -> ' + outcome) } catch (e) { /* logging must never break the view */ }
+}
+
+// One transport for this view. `route` pins every call to the focused chat's
+// backend; without one, host.request is the live gateway.
+function makeTransport (route) {
+  if (historyRpc) return historyRpc
+  if (route && typeof host.requestProfile === 'function') {
+    return (method, params, ms) => host.requestProfile(route, method, params, ms)
+  }
+  return (method, params, ms) => host.request(method, params, ms)
+}
+
+// The candidate list for one fetch, in order. Invariants:
+//   * the chat the user is looking at is the FIRST target — never a chat that
+//     merely happens to be resident;
+//   * a stored id is only offered while the view is still on that same focused
+//     chat (it is a resume hint, not a second conversation);
+//   * a draft (focused chat has no id at all) falls back to the primary chat,
+//     which is the one chat host.state always names for a draft.
+function sessionCandidates (sid) {
+  const stored = String(hostAtom('focusedStoredSessionId') || '').trim()
+  const focusId = String(hostAtom('focusedSessionId') || '').trim()
+  const active = String(hostAtom('activeSessionId') || '').trim()
+  const target = String(sid || '').trim()
+  const out = []
+  const push = v => { const s = String(v || '').trim(); if (s && !out.includes(s)) out.push(s) }
+  if (!target) {
+    // Draft share: nothing focused but a primary exists.
+    push(active)
+    return out
+  }
+  // The focused chat's real runtime id outranks whatever id the caller passed:
+  // a request to the `activeSessionId` atom can arrive carrying a stored id.
+  push(focusId)
+  push(target)
+  // A stored id is only a resume hint for the chat that IS focused right now —
+  // never a second conversation to fall back on.
+  if (stored) push(stored)
+  return out
+}
+
+// The gateway's session.history takes a runtime id; a stored id answers
+// `4001 session not found`. `session.resume` is the documented bridge from a
+// durable id to a runtime id — a hint is retried through it exactly once,
+// never a blind retry against another chat. Returns `{ messages }` or null.
+async function resumeByStoredId (storedId, request) {
+  try {
+    const r = await request('session.resume', { session_id: storedId }, 60000)
+    const runtime = String((r && r.session_id) || '').trim()
+    if (!runtime) return null
+    // History must be read for the RESOLVED runtime id — a success for the
+    // stored id itself would be a success for a chat the gateway said it does
+    // not have.
+    const h = await request('session.history', { session_id: runtime }, 60000)
+    if (!h || !Array.isArray(h.messages)) return null
+    return { res: h, used: runtime }
+  } catch (e) { return null }
+}
+
+async function fetchTurnsFor (sid) {
+  const req = ++reqSeq
+  const st = stateAtom.get()
+  // Looking at chat X means X's view now, whatever was still in flight.
+  if (st.loading) stateAtom.set({ ...st, loading: false })
+  const cands = sessionCandidates(sid)
+  if (!cands.length) {
+    stateAtom.set({ loading: false, error: 'no-focused-session', title: '', sid: '', total: 0 })
+    return
+  }
+  stateAtom.set({ ...stateAtom.get(), loading: true, error: '' })
+  const fresh = () => req === reqSeq && !disposed
+  try {
+    // Pin the whole view to the focused chat's backend before reading it, so
+    // history/usage/title all describe the same session.
+    const route = await focusedRoute()
+    if (!fresh()) return
+    const request = makeTransport(route)
+    const routeTag = route ? route.connectionId + '/' + route.profile : 'live'
+    let res = null, lastErr = null, used = null
     const tried = []
-    for (const cand of [sid, host.state.activeSessionId.get(), host.state.focusedStoredSessionId.get()]) {
+    // One bounded attempt per distinct candidate. An id already known to be
+    // this chat's stored id is skipped (a guaranteed 4001); everything else
+    // gets exactly one round-trip and its outcome decides. There is no blind
+    // ladder over other chats — a failed target fails the view.
+    for (const cand of cands) {
       if (!cand || tried.includes(cand)) continue
       tried.push(cand)
-      try { res = await host.request('session.history', { session_id: cand }, 60000); break } catch (e) { lastErr = e }
+      try {
+        res = await request('session.history', { session_id: cand }, 60000)
+        used = cand
+        traceRoute(routeTag, cand, 'ok')
+        break
+      } catch (e) {
+        lastErr = e
+        traceRoute(routeTag, cand, 'error: ' + String((e && e.message) || e))
+        // A stored id that the gateway does not accept is the ONE retry worth
+        // a second round-trip: `session.resume` by the durable id yields the
+        // runtime id, which history then accepts (issue #21, hint path).
+        const viaHint = fresh() ? await resumeByStoredId(cand, request) : null
+        if (viaHint) { res = viaHint.res; used = viaHint.used; break }
+      }
     }
+    if (!fresh()) return
     if (!res) throw lastErr || new Error('session.history unavailable')
     const messages = (res && res.messages) || []
     turnsAtom.set(groupTurns(messages))
@@ -1128,10 +1302,11 @@ async function fetchTurnsFor (sid) {
     //   2. the `session.info` event stream (subscribed in register()) →
     //      model/provider/effort/version, cached per session id as it arrives.
     // Merge both; fields the gateway omits stay omitted — never faked.
-    const realSid = tried[tried.length - 1] || sid
+    // The id that actually answered — not the last one we tried.
+    const realSid = used || String(sid || '')
     let meta = sessionInfoCache.get(realSid) || sessionInfoCache.get(sid) || null
     try {
-      const usage = await host.request('session.usage', { session_id: realSid }, 30000)
+      const usage = await request('session.usage', { session_id: realSid }, 30000)
       if (usage && typeof usage === 'object') {
         // meta is already normalized — merge normalized-on-normalized directly
         // (re-running normalizeSessionInfo would drop .effort/.provider, which
@@ -1151,30 +1326,35 @@ async function fetchTurnsFor (sid) {
         if (!meta.model && !meta.version && meta.cacheHitPct == null && meta.avgTps == null && !meta.totalTokens) meta = null
       }
     } catch (e) { /* archived / compute-host sessions may have no live usage — meta line just shrinks */ }
+    if (!fresh()) return
     metaAtom.set(meta)
     let title = ''
     try {
-      const list = await host.request('session.list', { limit: 200 })
+      const list = await request('session.list', { limit: 200 }, 30000)
       const rows = (list && (list.sessions || list.rows || list.list)) || []
-      const hit = rows.find(r => r.session_id === sid || r.id === sid || r.resolved_id === sid)
+      const hit = rows.find(row => row && (row.session_id === realSid || row.id === realSid || row.resolved_id === realSid))
       if (hit) title = hit.title || hit.name || ''
     } catch (e) { /* title is cosmetic */ }
     // Kick a live meta fetch for this session if the event cache has nothing:
     // the gateway re-emits session.info on activity, and the subscription
     // below updates metaAtom when it lands.
     if (!sessionInfoCache.get(realSid) && !sessionInfoCache.get(sid)) liveInfoWait = realSid
+    if (!fresh()) return
     selAtom.set(null)
     expAtom.set(new Set()); qAtom.set(''); navAtom.set({ ids: [], at: -1 }); activeAtom.set(null); rowEls.clear()
-    stateAtom.set({ loading: false, error: '', sid, title, total: messages.length })
+    stateAtom.set({ loading: false, error: '', sid: realSid, title, total: messages.length })
   } catch (err) {
-    stateAtom.set({ ...stateAtom.get(), loading: false, error: String((err && err.message) || err) })
+    if (!fresh()) return
+    stateAtom.set({ ...stateAtom.get(), loading: false, error: String((err && err.message) || err), sid: String(sid || '') })
     turnsAtom.set([])
   }
 }
 
+// Click-time entry (titlebar tool / Retry button): resolve the target from the
+// live host atoms now, so "share this chat" means the chat that was focused
+// when the user clicked.
 function fetchTurns () {
-  const sid = host.state.focusedStoredSessionId.get() || host.state.activeSessionId.get()
-  if (!sid) { stateAtom.set({ loading: false, error: 'no-focused-session', title: '', sid: '', total: 0 }); return }
+  const sid = hostAtom('focusedSessionId') || hostAtom('focusedStoredSessionId') || hostAtom('activeSessionId')
   return fetchTurnsFor(sid)
 }
 
@@ -1586,6 +1766,7 @@ function Toolbar () {
   const setOpt = patch => optAtom.set({ ...optAtom.get(), ...patch })
   const setSel = ids => selAtom.set(ids == null ? null : new Set(ids))
   const q = useValue(qAtom)
+  const dbgOn = useValue(debugAtom)
   const nav = useValue(navAtom)
   const setQ = v => {
     qAtom.set(v)
@@ -1692,7 +1873,21 @@ function Toolbar () {
             }),
             t('fullLabel')
           ]
-        }, 'full')
+        }, 'full'),
+        jsxs('span', {
+          className: 'flex items-center gap-1.5 text-xs cursor-pointer select-none whitespace-nowrap',
+          onClick: () => setDebug(!dbgOn),
+          title: t('toggleDebugTip'),
+          children: [
+            jsx(Checkbox, {
+              checked: dbgOn,
+              onCheckedChange: () => setDebug(!dbgOn),
+              'aria-label': t('toggleDebug'),
+              onClick: e => e.stopPropagation()
+            }),
+            t('toggleDebug')
+          ]
+        }, 'debug')
       ] }),
       // Row 3: export actions — one coordinated block, hierarchy per spec
       // #13: Copy image = primary, Download long image = secondary, the
@@ -1772,9 +1967,17 @@ function SharePage () {
   const opt = useValue(optAtom)
   // Follow whatever conversation the user is looking at: switching sessions in
   // the sidebar re-fetches automatically — no manual Refresh round-trip.
-  const focus = useValue(host.state.focusedStoredSessionId)
+  // Track the RUNTIME id (`focusedSessionId`): it is the id session.history
+  // accepts (issue #21), and it moves with tile focus where the primary-only
+  // `activeSessionId` stays put. Stored ids only change on navigation, so a
+  // tile-to-tile move that keeps the stored id would never re-fetch.
+  // Prefer the runtime id, but keep the stored id as a secondary key so a chat
+  // that later resolves to the same stored session is not re-fetched (and its
+  // selection/picks are not reset) on every focus hop.
+  const focus = useValue(host.state.focusedSessionId ?? host.state.focusedStoredSessionId)
+  const stored = useValue(host.state.focusedStoredSessionId)
   const active = useValue(host.state.activeSessionId)
-  const sid = focus || active || ''
+  const sid = focus || stored || active || ''
 
   // Restore remembered export prefs once, then persist every change (debounced
   // write; storage failures are silently ignored by design).
@@ -1784,9 +1987,17 @@ function SharePage () {
     return () => clearTimeout(iv)
   }, [opt])
 
+  // Re-arm the guard on mount: `disposed` is module scope, so a pane that
+  // unmounted once must not leave the next mount permanently unwritable.
+  useEffect(() => { disposed = false; return () => { disposed = true; reqSeq++ } }, [])
+
   useEffect(() => {
+    // Same chat still on screen: switching tabs or re-resolving the same stored
+    // session must not wipe the picks and rescan the transcript.
+    const cur = stateAtom.get()
+    if (sid && cur.sid === sid && !cur.error) return
     if (sid) void fetchTurnsFor(sid)
-  }, [sid])
+  }, [sid, stored])
 
   const toggle = id => {
     const cur = selAtom.get()
@@ -1871,6 +2082,8 @@ const STRINGS = {
     fullLabel: 'share full conversation',
     themeL: 'Theme', themeM: m => m === 'auto' ? 'follow app' : (m === 'light' ? 'light' : 'dark'),
     toggleMeta: 'session info',
+    toggleDebug: 'diagnostics',
+    toggleDebugTip: 'Log each history request (route, session id, result) to the console when sharing reports a session problem. Never logs message text.',
     btnPdf: 'PDF',
     rangeTip: n => 'selected turns ' + n,
     rangeClear: 'clear',
@@ -1907,12 +2120,27 @@ const STRINGS = {
     fullLabel: '分享完整对话',
     themeL: '主题', themeM: m => m === 'auto' ? '跟随应用' : (m === 'light' ? '浅色' : '深色'),
     toggleMeta: '会话信息',
+    toggleDebug: '诊断日志',
+    toggleDebugTip: '分享时若提示找不到会话，打开此开关会把每次历史请求（路由、会话 ID、结果）打到控制台，便于核对。不会记录消息内容。',
     btnPdf: 'PDF',
     rangeTip: n => '已选第 ' + n + ' 轮',
     rangeClear: '清除',
     editTitleTip: '点击编辑导出标题',
     verTip: '插件构建版本 — 更新后如果这里仍是旧号，请完全退出并重启桌面 App'
   }
+}
+
+// Test seam (dev-tests/issue21.test.sh): the session-targeting contract is
+// asserted on the transport, so the fetch entry and the atoms it paints need
+// to be reachable from a headless harness. Not part of the plugin ABI.
+export const __test = {
+  fetchTurns,
+  fetchTurnsFor,
+  state: () => stateAtom.get(),
+  turns: () => turnsAtom.get(),
+  sessionCandidates,
+  setDebug,
+  resetGuards: () => { reqSeq = 0; disposed = false }
 }
 
 export default {
