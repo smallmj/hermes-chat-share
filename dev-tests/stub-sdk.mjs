@@ -1,13 +1,57 @@
 // Minimal stand-in for '@hermes/plugin-sdk' — just enough surface for the
 // stub smoke test to import plugin.js, call register() and inspect contributions.
+const sdkRequests = []
+let sdkHistory = { messages: [] }
+const sdkFail = new Set()
+const sdkResume = new Map()
+// When set, only these runtime ids exist on the "backend" (models issue #21's
+// remote gateway: a stored id is simply unknown, not merely an empty chat).
+const sdkKnown = new Set()
+const sdkRoutes = []
+const sdkRouted = []
 const mkAtom = v => {
   const subs = new Set()
   return { get: () => v, set: x => { v = x; for (const f of subs) f(v) }, subscribe: f => { subs.add(f); return () => subs.delete(f) } }
 }
 export const atom = mkAtom
 export const host = {
-  state: { focusedStoredSessionId: mkAtom('sess-A'), activeSessionId: mkAtom('sess-A') },
-  request: async (method) => { if (method === 'session.history') return { messages: [] }; if (method === 'session.list') return { sessions: [] }; return {} },
+  state: {
+    // Shape mirrors apps/desktop/src/sdk/index.ts `host.state`: `focusedSessionId`
+    // is the FOCUSED chat's RUNTIME id, `focusedStoredSessionId` its durable id,
+    // and `activeSessionId` the PRIMARY chat's runtime id (which does NOT move
+    // with tile focus). Tests drive these to model tile focus.
+    focusedSessionId: mkAtom('rt-A'),
+    focusedStoredSessionId: mkAtom('sess-A'),
+    activeSessionId: mkAtom('rt-A'),
+    // Connection-qualified owner of the focused chat (null = served by the live
+    // gateway, which is the common single-profile case).
+    focusedSessionOwner: mkAtom(null)
+  },
+
+  request: async (method, params) => {
+    sdkRequests.push({ method, params: params || {} })
+    if (method === 'session.history') {
+      if (sdkFail.has('session.history')) throw new Error('session not found')
+      if (sdkFail.has('4001:' + (params && params.session_id))) throw new Error('session not found')
+      if (sdkKnown.size && !sdkKnown.has(params && params.session_id)) throw new Error('session not found')
+      return sdkHistory
+    }
+    if (method === 'session.resume') {
+      const rt = sdkResume.get(params && params.session_id)
+      if (!rt) throw new Error('session not found')
+      return { session_id: rt }
+    }
+    if (method === 'session.list') return { sessions: [] }
+    if (method === 'session.usage') return {}
+    return {}
+  },
+  // Registry routes across connection sources (credential-free descriptors).
+  profileRoutes: async () => sdkRoutes.slice(),
+  // Routed JSON-RPC: the (connectionId, profile) descriptor decides the backend.
+  requestProfile: async (route, method, params, timeoutMs) => {
+    sdkRouted.push({ route, method, params: params || {} })
+    return host.request(method, params, timeoutMs)
+  },
   navigate: () => {},
   notify: () => {}
 }
@@ -49,3 +93,7 @@ export const usePluginI18n = () => key => key
 const eventListeners = new Map()
 export const __emitGatewayEvent = (type, event) => { for (const f of eventListeners.get(type) ?? []) f(event) }
 export const __eventListeners = eventListeners
+export const __state = {
+  sdkRequests, sdkFail, sdkResume, sdkKnown, sdkRoutes, sdkRouted,
+  setHistory: h => { sdkHistory = h }
+}
