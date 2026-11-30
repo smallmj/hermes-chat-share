@@ -142,6 +142,21 @@ reset()
 await api.fetchTurns()
 eq("unknown route: still only the focused chat", historyCalls(), ["rt-remote"])
 
+// --- 8c. A miss must NOT be cached: a registry that comes up later has to be
+//         consulted again, or the chat stays unrouted until the owner changes.
+st.focusedSessionOwner.set({ connectionId: "conn-late", profile: "default" })
+sdk.__state.sdkRoutes.length = 0          // registry not ready yet
+reset()
+await api.fetchTurns()
+eq("late route: still reads the focused chat", historyCalls(), ["rt-remote"])
+sdk.__state.sdkRoutes.push({ connectionId: "conn-late", profile: "default", mode: "remote", targetProfile: "default" })
+sdk.__state.sdkKnown.clear(); sdk.__state.sdkKnown.add("rt-remote")
+reset(); sdk.__state.sdkRouted.length = 0
+await api.fetchTurns()
+eq("late route: resolved on the next fetch",
+  sdk.__state.sdkRouted.length > 0 && sdk.__state.sdkRouted.every(r => r.route.connectionId === "conn-late" && r.route.targetProfile === "default"),
+  true)
+
 // --- 9. Diagnostics toggle: off by default, and on it logs route + id only.
 st.focusedSessionOwner.set(null)
 st.focusedSessionId.set("rt-live")

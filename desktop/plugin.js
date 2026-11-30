@@ -1175,6 +1175,11 @@ async function focusedRoute () {
           String(r.connectionId || '').trim() === owner.connectionId &&
           String(r.profile || '').trim() === owner.profile)
         routeValue = hit || null
+        // A MISS is not cached. `focusedSessionOwner` reports a hint, and a
+        // registry that is still booting (or a source that just reconnected)
+        // must be allowed to answer on the next fetch — otherwise this chat
+        // stays unrouted for as long as the owner does not change.
+        if (!routeValue) routeProbe = null
         return routeValue
       })
       .catch(() => { routeProbe = null; return null })
