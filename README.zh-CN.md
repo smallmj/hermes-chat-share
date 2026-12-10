@@ -18,13 +18,13 @@ Hermes Desktop → **Capabilities → Plugins** → 搜索 **「Chat Share」** 
 
 **方式二：从 Git 安装**
 
-Hermes Desktop → **Capabilities → Plugins → Install from Git** → 填：
+Hermes Desktop → **Hermes Market → Plugins → Install from Git**（改版壳叫这个；经典壳是 **Capabilities → Plugins**）→ 填：
 
 ```
 smallmj/hermes-chat-share
 ```
 
-勾选 **Desktop UI** 组件，完成——每个对话的标题栏会多出分享图标。或直接点[一键安装链接](hermes://plugin/install?repo=smallmj/hermes-chat-share)。
+勾选 **Desktop UI** 组件，完成——侧栏会出现「分享对话」，经典壳下每个对话的标题栏还会多出分享图标。或直接点[一键安装链接](hermes://plugin/install?repo=smallmj/hermes-chat-share)。
 
 <details>
 <summary>手动安装</summary>
@@ -34,12 +34,12 @@ smallmj/hermes-chat-share
 - macOS / Linux：`~/.hermes/desktop-plugins/hermes-chat-share/plugin.js`
 - Windows：`%LOCALAPPDATA%\hermes\desktop-plugins\hermes-chat-share\plugin.js`
 
-页面没出现就 `⌘K / Ctrl+K` → `Reload desktop plugins`；开关在 Capabilities → Plugins。
+页面没出现就 `⌘K / Ctrl+K` → `Reload desktop plugins`；开关在 Hermes Market → Plugins（经典壳为 Capabilities → Plugins）。
 </details>
 
 ## 功能
 
-**四个入口**——每个对话标题栏的分享图标（点谁的图标就是谁的分享页）、侧边栏页面、命令面板（`分享对话`）、快捷键 `Ctrl/Cmd+Shift+H`。页面自动跟随你切换的对话，没有刷新按钮，不会残留旧会话。
+**入口**——两个壳都有三个：侧栏行（改版壳是侧栏/竖栏按钮）、命令面板（`分享对话`）、快捷键 `Ctrl/Cmd+Shift+H`；再加一个**经典壳**专属的对话标题栏分享图标（点谁的图标就是谁的分享页）。Hermes 1.0.0 的改版壳在这些路由上不绘制插件的标题栏工具，所以那个图标是经典壳的额外入口，不是四个通用入口。无论哪种，页面都自动跟随你切换的对话，没有刷新按钮，不会残留旧会话。
 
 **为长对话而生**
 - **导航槽**：右侧分格刻度，一轮一刻度，悬停预览问题内容，点击直达该轮；**在刻度上拖拽即可圈选一段连续轮次（选段）**。
@@ -47,7 +47,7 @@ smallmj/hermes-chat-share
 - **逐轮折叠**：每轮默认只显示你的问题和最终回复，「展开（N 条中间回复 · M 个工具调用）」按需展开，各轮独立。
 - **分享范围开关**：取消勾选「分享完整对话」后，**所有导出**都只含问题+最终回复——所见即所得。
 
-**诚实的会话信息**——模型与提供方、思考等级、缓存命中率、输出速度 tok/s、总 tokens、Hermes 版本，进入页面头部和每种导出；取自网关的真实数据面——`session.usage` RPC 与 `session.info` 网关事件，缺字段就省略，绝不编造。不想暴露模型信息？**「会话信息」开关一键隐藏**，导出标题也可**点击即改**。
+**诚实的会话信息**——模型与提供方、思考等级、缓存命中率、输出速度 tok/s、总 tokens、Hermes 版本，进入页面头部和每种导出。它们来自网关的 `session.info` 会话快照：页面直接请求一次，并靠同一份帧的事件流保持更新，所以页面一打开这一行就是对的，不必等下一轮对话。网关没有的字段就省略，绝不编造。不想暴露模型信息？**「会话信息」开关一键隐藏**，导出标题也可**点击即改**。
 
 **导出**
 - **PNG 长图**：宽 680/880/1080px、字号三档、2× 高清，配色实时快照当前 App 主题（深浅色都对）。**单条超长回复自动跨页拆分**，几千行的日志刷屏也不会悄悄截断；多页下载会**自动拼回一张长 PNG**，浏览器"一页只许下载一次"的限制吃不掉后面的页。

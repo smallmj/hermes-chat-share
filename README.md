@@ -18,13 +18,13 @@ Hermes Desktop → **Capabilities → Plugins** → search **“Chat Share”** 
 
 **Option B — Install from Git**
 
-Hermes Desktop → **Capabilities → Plugins → Install from Git** → paste:
+Hermes Desktop → **Hermes Market → Plugins → Install from Git** (the redesigned shell; **Capabilities → Plugins** in the classic one) → paste:
 
 ```
 smallmj/hermes-chat-share
 ```
 
-tick the **Desktop UI** component, done — a share icon now sits on every conversation's title bar. Or open the [install deep link](hermes://plugin/install?repo=smallmj/hermes-chat-share).
+tick the **Desktop UI** component, done — **Share chat** appears in the sidebar and, in the classic shell, as an icon in every conversation's title bar. Or open the [install deep link](hermes://plugin/install?repo=smallmj/hermes-chat-share).
 
 <details>
 <summary>Manual install</summary>
@@ -34,12 +34,12 @@ Drop `desktop/plugin.js` from this repo into the plugins folder **on the machine
 - macOS / Linux: `~/.hermes/desktop-plugins/hermes-chat-share/plugin.js`
 - Windows: `%LOCALAPPDATA%\hermes\desktop-plugins\hermes-chat-share\plugin.js`
 
-If the page doesn't show up: `⌘K / Ctrl+K` → `Reload desktop plugins`. On/off toggle under Capabilities → Plugins.
+If the page doesn't show up: `⌘K / Ctrl+K` → `Reload desktop plugins`. On/off toggle under Hermes Market → Plugins (Capabilities → Plugins in the classic shell).
 </details>
 
 ## Features
 
-**Four entry points** — the share icon on each conversation's title bar (opens that conversation directly), the sidebar page, the command palette (`Share conversation`), and `Ctrl/Cmd+Shift+H`. The page follows the conversation you switch to; no refresh button, no stale state.
+**Entry points** — three that every shell has (the sidebar row / global rail button, the command palette's `Share conversation`, and `Ctrl/Cmd+Shift+H`), plus an icon on each conversation's title bar in the **classic** shell (it opens that conversation directly). Hermes 1.0.0's redesigned shell draws no plugin title-bar tool on these routes, so the icon is a classic-only extra rather than a fourth universal one. Either way the page follows the conversation you switch to; no refresh button, no stale state.
 
 **Built for long conversations**
 - **Turn gutter**: segmented rail on the right — one tick per turn, hover to preview the question, click to jump straight there. **Drag across ticks to select a contiguous range** of turns in one gesture.
@@ -47,7 +47,7 @@ If the page doesn't show up: `⌘K / Ctrl+K` → `Reload desktop plugins`. On/of
 - **Per-turn collapsing**: every turn shows just your question and the final answer; *expand (N more replies · M tool calls)* reveals the rest, per turn.
 - **Share-scope checkbox**: uncheck “share full conversation” and **all three exports** contain only question + final answer — exactly what the collapsed view shows.
 
-**Honest session info** — model & provider, thinking effort, cache hit rate, output speed (tok/s), token totals and Hermes version appear in the page header and in every export, read from the gateway's real surfaces — the `session.usage` RPC and `session.info` gateway events. Fields that aren't available are omitted, never invented.
+**Honest session info** — model & provider, thinking effort, cache hit rate, output speed (tok/s), token totals and Hermes version appear in the page header and in every export. They come from the gateway's `session.info` snapshot, which the page asks for directly and keeps live through the same frame's event stream — so the line is right as soon as the page opens, not only after the next turn. Fields the gateway doesn't have are omitted, never invented.
 
 **Exports**
 - **PNG long image** at 680/880/1080 px wide, three font scales, 2× DPR, colors snapshotted from your live app theme (light *and* dark). Huge single replies are **split across pages automatically**, so a 10,000-line log dump can't silently truncate the image. Tall exports auto-paginate; multi-page downloads are **stitched back into one long PNG**, so the browser's one-download-per-page limit never eats pages.
