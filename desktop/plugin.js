@@ -2,7 +2,7 @@
 // (a Hermes Desktop counterpart to dsh-share). Single-file disk plugin.
 import {
   host, haptic, useValue, atom,
-  ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA, KEYBINDS_AREA, TITLEBAR_AREAS,
+  ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA, KEYBINDS_AREA,
   Badge, Button, Checkbox, Codicon, Dialog, DialogContent, DialogDescription, DialogFooter,
   DialogHeader, DialogTitle, EmptyState, ErrorState, GlyphSpinner, Input, MessageTextContent,
   SearchField, SegmentedControl, Select, SelectContent, SelectItem, SelectTrigger,

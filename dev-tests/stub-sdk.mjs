@@ -83,9 +83,6 @@ export const DialogHeader = 'div'
 export const DialogTitle = 'h2'
 export const EmptyState = 'div'
 export const ErrorState = 'div'
-// Class string (not a component): core's ghost icon-button for titlebar-sized
-// controls. The pane only needs it to be a non-empty string.
-export const GHOST_ICON_BTN = 'hermes-ghost-icon-btn'
 export const GlyphSpinner = 'span'
 export const Input = 'input'
 export const MessageTextContent = 'div'
