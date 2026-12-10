@@ -42,6 +42,12 @@ export const host = {
       return { session_id: rt }
     }
     if (method === 'session.list') return { sessions: [] }
+    // The session snapshot: model / provider / effort / usage / version, the
+    // frame `session.info` answers with (and broadcasts as an event).
+    if (method === 'session.info') {
+      if (sdkFail.has('session.info')) throw new Error('not found')
+      return { model: 'm1', provider: 'p1', reasoning_effort_wire: 'high', version: '1.0.0', release_date: '2026.12.08', usage: { cache_hit_pct: 50, avg_tps: 10, total: 100 } }
+    }
     if (method === 'session.usage') return {}
     return {}
   },
@@ -77,6 +83,9 @@ export const DialogHeader = 'div'
 export const DialogTitle = 'h2'
 export const EmptyState = 'div'
 export const ErrorState = 'div'
+// Class string (not a component): core's ghost icon-button for titlebar-sized
+// controls. The pane only needs it to be a non-empty string.
+export const GHOST_ICON_BTN = 'hermes-ghost-icon-btn'
 export const GlyphSpinner = 'span'
 export const Input = 'input'
 export const MessageTextContent = 'div'

@@ -14,7 +14,7 @@ import { useEffect, useState } from 'react'
 const PLUGIN_ID = 'hermes-chat-share'
 // Keep in sync with plugin.yaml. Rendered as a tiny badge in the page header
 // so "did my update actually load?" is always answerable at a glance.
-const PLUGIN_VERSION = '1.2.1'
+const PLUGIN_VERSION = '1.2.2'
 const ROUTE = '/chat-share'
 
 // ==== CORE START ==== (dependency-free export core; mirrored by the test harness)
@@ -1097,10 +1097,14 @@ function groupTurns (messages) {
 }
 
 // -- session meta acquisition --------------------------------------------------
-// `session.info` is a gateway EVENT (not requestable): the gateway emits it on
-// session create/resume/activate/turn-end. We cache every event's payload per
-// stored_session_id and merge it with the requestable `session.usage` RPC.
-const sessionInfoCache = new Map() // stored_session_id -> normalized meta
+// `session.info` reaches us two ways, and they carry the same frame: as a
+// REQUEST (`{session_id}` → the session snapshot: model, provider, reasoning
+// effort, the usage block, app version) and as a gateway EVENT emitted on
+// create/resume/activate/turn-end. We ask once per fetch for the snapshot and
+// keep the event subscription as the live top-up, so the line is right on
+// arrival and stays right while the chat runs. Nothing is invented: fields the
+// gateway omits stay omitted.
+const sessionInfoCache = new Map() // session id -> normalized meta
 let liveInfoWait = null // session id awaiting a fresh session.info event
 
 function onSessionInfoEvent (event) {
@@ -1301,36 +1305,36 @@ async function fetchTurnsFor (sid) {
     if (!res) throw lastErr || new Error('session.history unavailable')
     const messages = (res && res.messages) || []
     turnsAtom.set(groupTurns(messages))
-    // Meta comes from two real surfaces (session.info is an EVENT, not a
-    // requestable RPC — requesting it throws -32601):
-    //   1. `session.usage` RPC → tokens, cache_hit_pct, avg_tps, usage.model
-    //   2. the `session.info` event stream (subscribed in register()) →
-    //      model/provider/effort/version, cached per session id as it arrives.
-    // Merge both; fields the gateway omits stay omitted — never faked.
+    // Meta comes from `session.info`, which is both a request and an event over
+    // the same snapshot frame. (`session.usage`, which this used to ask for,
+    // has never existed as an RPC — that call silently threw every time, which
+    // is why the line stayed empty.) Event cache first, then one snapshot
+    // request; a field the snapshot omits keeps the event's value, and a field
+    // neither has stays absent rather than being invented.
     // The id that actually answered — not the last one we tried.
     const realSid = used || String(sid || '')
     let meta = sessionInfoCache.get(realSid) || sessionInfoCache.get(sid) || null
+    const cached = meta
     try {
-      const usage = await request('session.usage', { session_id: realSid }, 30000)
-      if (usage && typeof usage === 'object') {
-        // meta is already normalized — merge normalized-on-normalized directly
-        // (re-running normalizeSessionInfo would drop .effort/.provider, which
-        // it reads only from raw reasoning_effort_* keys).
-        const u = normalizeSessionInfo({ usage })
+      const snapshot = await request('session.info', { session_id: realSid }, 30000)
+      const parsed = normalizeSessionInfo(snapshot)
+      if (parsed) {
         const pick = (a, b) => (a != null && a !== '') ? a : ((b != null && b !== '') ? b : null)
+        const num = (a, b) => (a != null ? a : b)
         meta = {
-          model: pick(meta && meta.model, usage.model),
-          provider: (meta && meta.provider) || '',
-          effort: (meta && meta.effort) || '',
-          cacheHitPct: pick(u.cacheHitPct, meta && meta.cacheHitPct),
-          avgTps: pick(u.avgTps, meta && meta.avgTps),
-          totalTokens: pick(u.totalTokens, meta && meta.totalTokens),
-          version: (meta && meta.version) || '',
-          releaseDate: (meta && meta.releaseDate) || ''
+          model: pick(parsed.model, cached && cached.model),
+          provider: pick(parsed.provider, cached && cached.provider),
+          effort: pick(parsed.effort, cached && cached.effort),
+          cacheHitPct: num(parsed.cacheHitPct, cached && cached.cacheHitPct),
+          avgTps: num(parsed.avgTps, cached && cached.avgTps),
+          totalTokens: num(parsed.totalTokens, cached && cached.totalTokens),
+          version: pick(parsed.version, cached && cached.version),
+          releaseDate: pick(parsed.releaseDate, cached && cached.releaseDate)
         }
         if (!meta.model && !meta.version && meta.cacheHitPct == null && meta.avgTps == null && !meta.totalTokens) meta = null
+        if (meta) sessionInfoCache.set(realSid, meta)
       }
-    } catch (e) { /* archived / compute-host sessions may have no live usage — meta line just shrinks */ }
+    } catch (e) { /* a history mount or an archived row may refuse — the event path still fills it */ }
     if (!fresh()) return
     metaAtom.set(meta)
     let title = ''
@@ -1340,10 +1344,10 @@ async function fetchTurnsFor (sid) {
       const hit = rows.find(row => row && (row.session_id === realSid || row.id === realSid || row.resolved_id === realSid))
       if (hit) title = hit.title || hit.name || ''
     } catch (e) { /* title is cosmetic */ }
-    // Kick a live meta fetch for this session if the event cache has nothing:
-    // the gateway re-emits session.info on activity, and the subscription
-    // below updates metaAtom when it lands.
-    if (!sessionInfoCache.get(realSid) && !sessionInfoCache.get(sid)) liveInfoWait = realSid
+    // Keep the live top-up armed for this chat: the gateway re-emits session.info
+    // on activity, and the subscription in register() repaints metaAtom when it
+    // lands (the snapshot request above is what covers a chat that is quiet).
+    liveInfoWait = meta ? null : realSid
     if (!fresh()) return
     selAtom.set(null)
     expAtom.set(new Set()); qAtom.set(''); navAtom.set({ ids: [], at: -1 }); activeAtom.set(null); rowEls.clear()
@@ -2055,6 +2059,15 @@ function SharePage () {
   ] })
 }
 
+// One click path shared by the titlebar icon and the Retry button: navigate,
+// then resolve the focused chat. Fetching at click time is what makes the
+// titlebar entry point mean "the chat I am looking at", since titlebar mounts
+// outlive a single route.
+function openShare () {
+  host.navigate(ROUTE)
+  void fetchTurns()
+}
+
 // -- registration ---------------------------------------------------------------
 const STRINGS = {
   en: {
@@ -2162,14 +2175,23 @@ export default {
       { id: 'page', area: ROUTES_AREA, data: { path: ROUTE }, render: () => jsx(SharePage, {}) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, data: { path: ROUTE, label: ctx.i18n.t('navLabel'), codicon: 'share' } },
       {
-        id: 'titlebar', area: TITLEBAR_AREAS.right,
+        // A title-bar TOOL, not a titlebar SLOT. `TITLEBAR_AREAS.left|.center|.right`
+        // are render slots: the band draws only contributions that carry a
+        // render function, so a data-only record there is counted for band
+        // posture yet paints nothing (that is how this icon used to be invisible).
+        // The shape below — a `TitlebarTool` as `data` — belongs to
+        // `titleBar.tools.<side>`, the area the host's own page chrome and its
+        // contract-probe fixture register into (`contrib/panes.tsx`
+        // `useTitlebarToolContributions`); the band draws it as one of its own
+        // native buttons — verified in the classic shell. Hermes 1.0.0's
+        // redesigned shell draws no plugin title-bar tool on these routes, which
+        // is why the README calls this entry point classic-only.
+        // The area id is written out because `TITLEBAR_AREAS` does not cover it.
+        id: 'titlebar', area: 'titleBar.tools.right',
         data: {
           id: 'chat-share.open', label: ctx.i18n.t('navLabel'),
           icon: jsx(Codicon, { name: 'share' }),
-          // Titlebar mounts stay alive across routes — read the focused
-          // conversation at click time, so whatever chat you're on is what
-          // gets shared. SharePage then follows that session on its own.
-          onSelect: () => { host.navigate(ROUTE); void fetchTurns() }
+          onSelect: openShare
         }
       },
       {
